@@ -14,3 +14,7 @@ glassbox/data/processed/
 .pytest_cache/
 glassbox/data/indexes/
 glassbox/logs/
+
+# Markdown kept local only (only README.md is published)
+*.md
+!/README.md
