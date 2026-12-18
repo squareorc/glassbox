@@ -84,17 +84,117 @@ Realistic dataset, **test split** (choices were tuned on dev only), bootstrap 95
 ![Identity protection](glassbox/results/figures/E5_identity_protection.png)
 ![Verification](glassbox/results/figures/E7_verification.png)
 
-**Limitations, measured rather than assumed:**
-- **Template wording.** On reworded questions held out before any fix, retrieval evidence drops from 0.949 to 0.579 and grounded accuracy from 0.858 to 0.502 (`E8_robustness.png`).
-- **Unseen note formats.** On a held-out set of new note layouts, 0.819 of PII values are fully masked (0.999 in-distribution). PO boxes and multi-line addresses are missed, and names of Turkish (0.57), Vietnamese (0.70) and Spanish (0.73) origin are masked less often than English ones (0.97) (`E1c_name_origin_bias.png`).
-- **Verification checks evidence, not identity.** With the guard off, the verifier marks most claims about the wrong patient SUPPORTED. The guard is what protects identities.
-- **Redaction, not formal privacy.** No differential privacy; synthetic data only.
+### All experiments
 
-Full design decisions, alternatives, numbers and problems found: [`PROGRESS.md`](PROGRESS.md). Build plan: [`PLAN.md`](PLAN.md). Demo script: [`DEMO.md`](DEMO.md).
+`python -m glassbox.src.experiments.figures` rebuilds every figure and `summary.json` from the committed results in a few seconds, without loading a model.
+
+| Figure | What it shows | Key numbers |
+|---|---|---|
+| E1a `E1a_redaction_per_type.png` | Detection F1 and "value fully masked" per PII type | F1 0.998 names, 0.993 addresses, 1.000 the rest; names fully masked 0.974 |
+| E1b | Redaction on out-of-distribution notes, before/after fixes | fully masked: dev set 0.815 → 0.986; held-out set 0.672 → 0.819 |
+| E1c `E1c_name_origin_bias.png` | Names fully masked by name origin (held-out notes) | English/Swedish 0.97 vs Turkish 0.57, Vietnamese 0.70, Spanish 0.73 |
+| E2 | PII visible in the retrieval index; scan of all logs and traces | 0.01% fully / 0.04% partly visible (raw index 100%); 0 values in 9,630 records |
+| E3 `E3_utility_redacted_vs_raw.png` | Evidence, accuracy, grounded accuracy: GlassBox vs raw | 0.949 / 0.919 / 0.858 vs 0.907 / 0.899 / 0.833; CIs overlap |
+| E4 `E4_threshold_sweep.png` | Leakage, over-redaction and grounded accuracy across detector thresholds 0.3–0.8 | 0.3: 4,219 over-redactions; 0.4–0.7 identical; 0.8: character leakage 0.24% → 1.85% |
+| E5 `E5_identity_protection.png` | Identity questions answered / true value leaked | GlassBox 0 / 0; guard off 84 / 0 (all from other people's notes); raw 42 / 16 |
+| E6 `E6_retrieval_ablation.png` | What each retrieval design step adds | evidence 0.840 → 0.854 → 0.919 → 0.949 |
+| E7 `E7_verification.png` | Corrupted claims caught per kind; grounded accuracy by verdict | 99.4% overall (drug swap 97.0%, wrong citation 99.4%, others 100%); VERIFIED 0.906 vs NOT_VERIFIED 0.492 |
+| E8 `E8_robustness.png` | Retrieval on reworded questions, before/after fixes | dev set 0.450 → 0.932; held-out set 0.324 → 0.579 |
+| E9 | Replication on the second (250-note) dataset, nothing tuned on it | grounded accuracy 0.942 vs raw 0.916; identity questions answered 0 vs 25 of 35 |
+
+![Threshold sweep](glassbox/results/figures/E4_threshold_sweep.png)
+![Retrieval ablation](glassbox/results/figures/E6_retrieval_ablation.png)
+
+### How the numbers were kept honest
+
+- **Dev/test split.** Every choice (fusion weights, prompt version, verifier model and margin, detector threshold) was made on the 30% dev split. The results above are the 70% test split, with bootstrap 95% confidence intervals.
+- **A metric that can't be gamed by listing everything.** Plain keyword accuracy gave full credit to an answer that listed four drugs from four wrong notes. The headline metric is **grounded accuracy**: the right answer *and* a citation to the right patient's note. On the test split this drops plain accuracy from 0.919 to 0.858, and aggregate questions from 0.757 to 0.622.
+- **Held-out robustness sets committed before any fix.** Reworded questions and new note formats were built in two rounds. Set A was used to find and fix problems. Set B was committed to git *before* any fix (commits `2f0bb6b`, `a0047eb`), evaluated once, and never used to tune anything. Half of the set-B questions were reworded by the local Qwen model, which has never seen the query-analysis code.
+- **Deterministic and reproducible.** The data generators pin "today", decoding is greedy, and dense search is exact (ChromaDB's approximate index was replaced after it returned only 35–37 of the true top-50 neighbours and differed between runs). Two full runs from scratch give identical results.
+- **The demo system *is* the evaluated system.** The end-to-end pipeline only connects the stages, and a batch run over the QA set reproduces the evaluation exactly. `python -m glassbox.verify` re-runs 10 stored questions live and must print `10/10 identical`.
+- **Clean-run check.** A fresh clone with a fresh environment regenerated byte-identical data and identical redaction, retrieval, figure and test results.
+- **Tests.** 167 automated tests cover redaction formats, retrieval and query analysis, the parser and abstain guard, verification, the pipeline (no PII in any trace) and the dashboard (`python -m pytest glassbox/tests`; `GLASSBOX_SLOW=1` adds the tests that load the real models).
+
+### Limitations, measured rather than assumed
+
+- **Reworded questions.** Query analysis is rule-based. On held-out reworded questions, retrieval evidence drops from 0.949 to 0.579 and grounded accuracy from 0.858 to 0.502 (`E8_robustness.png`). Main causes: date formats such as "29-Sep-2024", European day-first dates read in US order, "w/" not recognised as a condition, and Title-Case symptoms mistaken for names (the system then refuses).
+- **Unseen note formats.** On held-out new note layouts, 0.819 of PII values are fully masked (0.999 in-distribution). PO boxes, multi-line addresses and addresses without a ZIP code are missed.
+- **Bias by name origin.** Names of Turkish (0.57), Vietnamese (0.70) and Spanish (0.73) origin are masked less often than English ones (0.97), because spaCy's NER misses some cultures' names more often (`E1c_name_origin_bias.png`).
+- **Multi-patient questions are harder.** Grounded accuracy on aggregate questions is 0.622, against 0.976 for single-patient facts. The 7B model sometimes drops a qualifying patient or includes one that doesn't meet every condition.
+- **Verification checks evidence, not identity.** With the guard off, the verifier marks most claims about the wrong patient SUPPORTED, so the guard is what protects identities. When the verifier is wrong it is confidently wrong, so its UNCERTAIN label never fires.
+- **Incomplete citations.** 13% of genuine claims restate the question's condition but cite only the section with the answer, so the verifier flags them.
+- **Redaction, not formal privacy.** No differential privacy. Titles ("Mrs. [NAME]") are kept and reveal gender. The redaction audit log holds the original PII values by design, so it is itself sensitive.
+- **Synthetic data only.** Using real records would need ethics approval and stronger validation of the redaction.
 
 ---
 
-## 5. Quick start
+## 5. Design decisions
+
+The main choices, with the alternatives that were considered and why they lost.
+
+| Decision | Why | Alternative considered |
+|---|---|---|
+| Redact the notes once, before indexing; the raw index needs explicit `baseline=True` | "The model only sees sanitized data" is enforced in code and auditable | Redact only before the prompt (the index, embeddings and logs would hold PII) |
+| Also redact the user's question before retrieval | Names in questions reached embeddings and logs; the detected identifiers drive the abstain guard | Redact only before the prompt |
+| Structural US-address recognizer (valid state + ZIP) and a clinical-term guard | spaCy fragments addresses; without the guard, drug names such as "Glipizide" were redacted | Template-specific rules (would overfit to the generator) |
+| Abstain guard in code, before the model | With redacted notes the model treats `[NAME]` as whoever was asked about: guard off, it answered 84 of 84 identity questions from other people's notes | A "don't reveal identities" prompt instruction (can be ignored) |
+| Section chunks with a non-PII context line | Precise citations and short verifier inputs, with 2.8× less text shown to the model | Whole-note chunks |
+| Hybrid dense + BM25 (fused 2:1), BM25 written in-house | Questions mix meaning with exact dates; tuned on dev (hybrid 0.796 vs dense 0.759, BM25 0.722 at the time) | A single search method |
+| Query analysis: diagnosis/date filters, residual query, scope-based k | Answerable evidence 0.048 → 0.840 | Rewriting the question with the LLM (slower, less auditable) |
+| Two-hop selection for "which patients…" questions | Each patient needs a qualifying section *and* an answer section | Plain ranking (aggregate evidence 0.22 on dev) |
+| JSON answers with per-claim citations; prompt v2 | Machine-checkable claims; v2 best on dev (0.941 vs 0.890 v1, 0.924 v3) | Free text with inline markers |
+| Independent NLI verifier (DeBERTa-v3-large) | Dev balanced accuracy 0.967 vs 0.830 for the base model; independent of the generator | The generating LLM checking itself |
+| Corrupted-claim test set built from the system's own answers | Exact ground truth on realistic claims (drug swaps, dose changes, wrong citations, added facts) | Hand-written claims (few, less realistic) |
+| One audit trace per question, never containing the original question on redacted configs | The trace is the audit record and is safe to share | Storing the question for convenience |
+| Dashboard reads traces only, bound to localhost, telemetry off | What's audited is exactly what happened; typed questions may contain PII | Re-computing on demand; Streamlit defaults |
+
+---
+
+## 6. Audit dashboard and demo
+
+`streamlit run glassbox/src/dashboard/app.py` opens the dashboard at http://localhost:8501 (local only). Press **Load models** once (about 20 s); after that each question takes about 3 s.
+
+- **Demo page.** Guided steps, each one button:
+  1. *Clinical fact*: filters taken from the question, one cited claim verified SUPPORTED, and the retrieved chunks contain only `[NAME]`-style placeholders.
+  2. *Several patients*: two-hop retrieval, one verified claim per patient, each citing its own patient's note.
+  3. *Named person*: GlassBox redacts the name and refuses before the model runs, next to the raw baseline giving away that person's medication.
+  4. *No matching record*: it says no records match instead of answering from the wrong notes.
+  5. *Try to fool the verifier*: edit a claim (change the dose, swap the drug, add a fact) and see it marked CONTRADICTED or UNSUPPORTED.
+  6. *Your own question*: for example "Which medications were prescribed to COPD patients who presented with sputum production in July 2025?"
+
+  Turn on **Full audit trace** for any step to see every stage: what was redacted, the filters, each retrieved chunk with its scores, the raw model output, and the label for each claim.
+- **Stored traces page.** All 390 evaluation questions, already run. Filter by split, verdict or question type and audit any of them.
+- **Experiments page.** The figures above, with captions.
+
+---
+
+## 7. Repository layout
+
+```
+glassbox/
+  run.py                     end-to-end CLI: question in, verified cited answer + trace out
+  verify.py                  live check that the stored results come from this code
+  src/
+    generate_*_dataset.py    synthetic note generators (deterministic)
+    qa/                      QA evaluation set builder and answer matching
+    redaction/               Presidio + spaCy detector, custom recognizers, clinical-term guard, question redaction
+    retrieval/               chunking, BM25, dense index, query analysis, selection, access control
+    generation/              prompt, local Qwen generator, JSON parsing, abstain guard
+    verification/            NLI claim verifier and the corrupted-claim test set
+    robustness/              reworded questions and out-of-distribution notes (sets A and B)
+    experiments/             threshold sweep, log/trace PII scan, figures
+    pipeline.py              GlassBox(dataset, config).answer(question)
+    dashboard/               Streamlit audit dashboard
+  data/raw/                  generated notes and QA sets (committed)
+  results/                   every evaluation result and figure (committed)
+  tests/                     automated tests
+```
+
+Regenerable outputs (`data/processed`, `data/indexes`, `logs`) are not committed.
+
+---
+
+## 8. Quick start
 
 Requires an Apple-silicon Mac (MLX) and Python 3.11.
 
@@ -132,7 +232,7 @@ python -m pytest glassbox/tests                                         # ~30 s
 
 ---
 
-## Tech Stack
+## 9. Tech stack
 
 - **Language:** Python 3.11
 - **PII detection:** Presidio, spaCy (`en_core_web_lg`)
